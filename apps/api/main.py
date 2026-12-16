@@ -48,6 +48,7 @@ from schemas import (
     RazorpayOrderResponse,
     DirectUPIPaymentCreate,
     DirectUPIPaymentResponse,
+    PaymentVerificationCreate,
 )
 
 # =========================================================
@@ -1011,7 +1012,7 @@ def create_payment(
         document_id=payment.document_id,
         amount=payment.amount,
         due_date=payment.due_date,
-        status=payment.status,
+        status="PENDING",
         description=payment.description,
     )
 
@@ -2485,3 +2486,205 @@ def verify_razorpay_payment(
             status_code=502,
             detail="Unable to verify payment with Razorpay",
         )
+
+
+# =========================================================
+# GET PAYMENT TRANSACTION STATUS
+# =========================================================
+
+@app.get("/payment-transactions/{transaction_id}")
+def get_payment_transaction_status(
+    transaction_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    transaction = (
+        db.query(models.PaymentTransaction)
+        .join(
+            models.Payment,
+            models.PaymentTransaction.payment_id == models.Payment.id,
+        )
+        .join(
+            models.Document,
+            models.Payment.document_id == models.Document.id,
+        )
+        .filter(
+            models.PaymentTransaction.id == transaction_id,
+            models.Document.user_id == current_user.id,
+        )
+        .first()
+    )
+
+    if transaction is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Payment transaction not found",
+        )
+
+    return {
+        "transaction_id": transaction.id,
+        "payment_id": transaction.payment_id,
+        "transaction_reference": transaction.transaction_reference,
+        "payment_method": transaction.payment_method,
+        "selected_upi_app": transaction.selected_upi_app,
+        "amount": transaction.amount,
+        "currency": transaction.currency,
+        "status": transaction.status,
+        "created_at": transaction.created_at,
+        "updated_at": transaction.updated_at,
+    }
+
+
+
+
+# =========================================================
+# MANUAL PAYMENT VERIFICATION
+# =========================================================
+
+@app.post("/payment-transactions/{transaction_id}/verify")
+def manually_verify_payment(
+    transaction_id: int,
+    verification: PaymentVerificationCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if verification.transaction_id != transaction_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Transaction ID mismatch",
+        )
+
+    if verification.status not in ["VERIFIED", "REJECTED"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Status must be VERIFIED or REJECTED",
+        )
+
+    transaction = (
+        db.query(models.PaymentTransaction)
+        .join(
+            models.Payment,
+            models.PaymentTransaction.payment_id == models.Payment.id,
+        )
+        .join(
+            models.Document,
+            models.Payment.document_id == models.Document.id,
+        )
+        .filter(
+            models.PaymentTransaction.id == transaction_id,
+            models.Document.user_id == current_user.id,
+        )
+        .first()
+    )
+
+    if transaction is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Payment transaction not found",
+        )
+
+    if transaction.status == "PAID":
+        raise HTTPException(
+            status_code=400,
+            detail="Transaction is already marked as paid",
+        )
+
+    verification_record = models.PaymentVerification(
+        transaction_id=transaction.id,
+        verification_method="MANUAL",
+        status=verification.status,
+        provider_reference=verification.provider_reference,
+        verified_by=current_user.id,
+        verified_at=datetime.utcnow(),
+        remarks=verification.remarks,
+    )
+
+    db.add(verification_record)
+
+    if verification.status == "VERIFIED":
+        transaction.status = "PAID"
+
+        payment = (
+            db.query(models.Payment)
+            .filter(models.Payment.id == transaction.payment_id)
+            .first()
+        )
+
+        payment.status = "PAID"
+
+    elif verification.status == "REJECTED":
+        transaction.status = "VERIFICATION_REJECTED"
+
+    db.commit()
+    db.refresh(verification_record)
+
+    return {
+        "message": "Payment verification recorded successfully",
+        "transaction_id": transaction.id,
+        "verification_id": verification_record.id,
+        "verification_method": verification_record.verification_method,
+        "verification_status": verification_record.status,
+        "transaction_status": transaction.status,
+    }
+
+
+
+# =========================================================
+# GET PAYMENT VERIFICATION HISTORY
+# =========================================================
+
+@app.get("/payment-transactions/{transaction_id}/verifications")
+def get_payment_verification_history(
+    transaction_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    transaction = (
+        db.query(models.PaymentTransaction)
+        .join(
+            models.Payment,
+            models.PaymentTransaction.payment_id == models.Payment.id,
+        )
+        .join(
+            models.Document,
+            models.Payment.document_id == models.Document.id,
+        )
+        .filter(
+            models.PaymentTransaction.id == transaction_id,
+            models.Document.user_id == current_user.id,
+        )
+        .first()
+    )
+
+    if transaction is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Payment transaction not found",
+        )
+
+    verifications = (
+        db.query(models.PaymentVerification)
+        .filter(
+            models.PaymentVerification.transaction_id == transaction_id
+        )
+        .order_by(models.PaymentVerification.id.desc())
+        .all()
+    )
+
+    return {
+        "transaction_id": transaction_id,
+        "transaction_status": transaction.status,
+        "total_verifications": len(verifications),
+        "verifications": [
+            {
+                "verification_id": item.id,
+                "verification_method": item.verification_method,
+                "status": item.status,
+                "provider_reference": item.provider_reference,
+                "verified_by": item.verified_by,
+                "verified_at": item.verified_at,
+                "remarks": item.remarks,
+            }
+            for item in verifications
+        ],
+    }

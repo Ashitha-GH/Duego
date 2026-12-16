@@ -1,3 +1,4 @@
+from typing import Optional
 from datetime import date, datetime
 
 from pydantic import BaseModel, EmailStr, ConfigDict
@@ -39,15 +40,15 @@ class PaymentCreate(BaseModel):
     document_id: int
     amount: int
     due_date: date
-    status: str = "PENDING"
     description: str | None = None
 
 
 class PaymentUpdate(BaseModel):
     amount: int | None = None
     due_date: date | None = None
-    status: str | None = None
     description: str | None = None
+
+
 class ReminderCreate(BaseModel):
     document_id: int | None = None
     payment_id: int | None = None
@@ -143,3 +144,10 @@ class RazorpayOrderResponse(BaseModel):
     currency: str
     status: str
     razorpay_key_id: str
+
+
+class PaymentVerificationCreate(BaseModel):
+    transaction_id: int
+    status: str
+    remarks: Optional[str] = None
+    provider_reference: Optional[str] = None
