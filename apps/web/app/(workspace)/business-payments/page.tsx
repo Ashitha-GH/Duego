@@ -43,6 +43,7 @@ type Payment = {
   method: string;
   status: PaymentStatus;
 };
+
 type ApiPayment = {
   id: number;
   document_id: number;
@@ -58,6 +59,48 @@ type ApiDocument = {
   name: string;
 };
 
+type ApiRecipient = {
+  id: number;
+  recipient_type: string;
+  name: string;
+  upi_id: string | null;
+  is_active: boolean;
+};
+
+type ApiUpiResult = {
+  transaction_id?: number;
+  payment_id?: number;
+  upi_uri?: string;
+  transaction_reference?: string;
+  status?: string;
+};
+
+type ApiTransaction = {
+  transaction_id: number;
+  payment_id: number;
+  transaction_reference: string;
+  payment_method: string;
+  selected_upi_app: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+};
+
+type ApiVerificationHistory = {
+  verification_id: number;
+  verification_method: string;
+  status: string;
+  provider_reference: string | null;
+  verified_at: string | null;
+  remarks: string | null;
+};
+
+type ApiVerificationResult = {
+  transaction_id: number;
+  transaction_status: string;
+  total_verifications: number;
+  verifications: ApiVerificationHistory[];
+};
 
 type PaymentMethod =
   | "PhonePe"
@@ -66,71 +109,6 @@ type PaymentMethod =
   | "Other UPI"
   | "UPI QR Code"
   | "Gateway Checkout";
-
-const initialPayments: Payment[] = [
-  {
-    id: "PAY-1001",
-    title: "GST Payment",
-    reference: "GST-2026-001",
-    category: "Tax",
-    amount: 25000,
-    dueDate: "2026-11-05",
-    method: "Not selected",
-    status: "Pending",
-  },
-  {
-    id: "PAY-1002",
-    title: "Office Rent",
-    reference: "RENT-2026-010",
-    category: "Business Expense",
-    amount: 18000,
-    dueDate: "2026-11-07",
-    method: "Not selected",
-    status: "Pending",
-  },
-  {
-    id: "PAY-1003",
-    title: "Software Subscription",
-    reference: "SUB-2026-004",
-    category: "Subscription",
-    amount: 5500,
-    dueDate: "2026-10-28",
-    paidDate: "2026-10-27",
-    method: "UPI",
-    status: "Paid",
-  },
-  {
-    id: "PAY-1004",
-    title: "Insurance Premium",
-    reference: "INS-2026-009",
-    category: "Insurance",
-    amount: 12000,
-    dueDate: "2026-10-25",
-    method: "Not selected",
-    status: "Overdue",
-  },
-  {
-    id: "PAY-1005",
-    title: "Vendor Invoice",
-    reference: "VEN-2026-015",
-    category: "Vendor",
-    amount: 15000,
-    dueDate: "2026-11-12",
-    method: "Not selected",
-    status: "Pending",
-  },
-  {
-    id: "PAY-1006",
-    title: "Internet Bill",
-    reference: "NET-2026-011",
-    category: "Utilities",
-    amount: 1800,
-    dueDate: "2026-10-20",
-    paidDate: "2026-10-19",
-    method: "UPI",
-    status: "Paid",
-  },
-];
 
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -196,7 +174,6 @@ const paymentMethods: {
   },
 ];
 
-
 const emptyForm = {
   documentId: "",
   title: "",
@@ -206,10 +183,24 @@ const emptyForm = {
   dueDate: "",
 };
 
-
 export default function BusinessPaymentsPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [documents, setDocuments] = useState<ApiDocument[]>([]);
+  const [recipients, setRecipients] = useState<ApiRecipient[]>([]);
+  const [selectedRecipientId, setSelectedRecipientId] = useState<number | "">(
+    ""
+  );
+  const [isInitiatingPayment, setIsInitiatingPayment] = useState(false);
+  const [lastTransactionId, setLastTransactionId] = useState<number | null>(null);
+  const [lastTransactionPaymentId, setLastTransactionPaymentId] =
+  useState<string | null>(null);
+  const [transactionDetails, setTransactionDetails] =
+  useState<ApiTransaction | null>(null);
+
+const [verificationHistory, setVerificationHistory] =
+  useState<ApiVerificationResult | null>(null);
+
+const [isLoadingTransaction, setIsLoadingTransaction] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [categoryFilter, setCategoryFilter] = useState("All");
@@ -236,21 +227,27 @@ export default function BusinessPaymentsPage() {
       }
 
       try {
-  // 1. Load documents from backend
-  const documentData = (await apiRequest(
-    "/documents",
-    { method: "GET" },
-    token
-  )) as ApiDocument[];
+        const documentData = (await apiRequest(
+          "/documents",
+          { method: "GET" },
+          token
+        )) as ApiDocument[];
 
-  setDocuments(documentData);
+        setDocuments(documentData);
 
-  // 2. Load payments from backend
-  const data = (await apiRequest(
-    "/payments",
-    { method: "GET" },
-    token
-  )) as ApiPayment[];
+        const recipientData = (await apiRequest(
+          "/payment-recipients",
+          { method: "GET" },
+          token
+        )) as ApiRecipient[];
+
+        setRecipients(recipientData);
+
+        const data = (await apiRequest(
+          "/payments",
+          { method: "GET" },
+          token
+        )) as ApiPayment[];
 
         const mappedPayments: Payment[] = data.map((item) => ({
           id: String(item.id),
@@ -285,9 +282,11 @@ export default function BusinessPaymentsPage() {
   const paidPayments = payments.filter(
     (payment) => payment.status === "Paid"
   );
+
   const pendingPayments = payments.filter(
     (payment) => payment.status === "Pending"
   );
+
   const overduePayments = payments.filter(
     (payment) => payment.status === "Overdue"
   );
@@ -296,14 +295,17 @@ export default function BusinessPaymentsPage() {
     (sum, payment) => sum + payment.amount,
     0
   );
+
   const totalPending = pendingPayments.reduce(
     (sum, payment) => sum + payment.amount,
     0
   );
+
   const totalOverdue = overduePayments.reduce(
     (sum, payment) => sum + payment.amount,
     0
   );
+
   const totalOutstanding = totalPending + totalOverdue;
 
   const filteredPayments = useMemo(() => {
@@ -341,188 +343,175 @@ export default function BusinessPaymentsPage() {
   }
 
   function openEditForm(payment: Payment) {
-  setEditingId(payment.id);
+    setEditingId(payment.id);
 
-  setForm({
-    documentId: String(payment.documentId ?? ""),
-    title: payment.title,
-    reference: payment.reference,
-    category: payment.category,
-    amount: String(payment.amount),
-    dueDate: payment.dueDate,
-  });
+    setForm({
+      documentId: String(payment.documentId ?? ""),
+      title: payment.title,
+      reference: payment.reference,
+      category: payment.category,
+      amount: String(payment.amount),
+      dueDate: payment.dueDate,
+    });
 
-  setSelectedPayment(null);
-  setShowForm(true);
-}
-
-  
-
-async function savePayment(event: React.FormEvent<HTMLFormElement>) {
-  event.preventDefault();
-
-  const amount = Number(form.amount);
-  const documentId = Number(form.documentId);
-
-  if (!Number.isInteger(amount) || amount <= 0) {
-    setNotice("Please enter a valid whole-number amount in rupees.");
-    return;
+    setSelectedPayment(null);
+    setShowForm(true);
   }
 
-  const token = localStorage.getItem("access_token");
+  async function savePayment(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
 
-  if (!token) {
-    setNotice("Please sign in before saving a payment.");
-    return;
-  }
+    const amount = Number(form.amount);
+    const documentId = Number(form.documentId);
 
-  // EDIT EXISTING PAYMENT
-  if (editingId) {
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setNotice("Please enter a valid whole-number amount in rupees.");
+      return;
+    }
+
+    const token = localStorage.getItem("access_token");
+
+    if (!token) {
+      setNotice("Please sign in before saving a payment.");
+      return;
+    }
+
+    if (editingId) {
+      try {
+        await apiRequest(
+          `/payments/${editingId}`,
+          {
+            method: "PUT",
+            body: JSON.stringify({
+              amount,
+              due_date: form.dueDate,
+              description: form.reference.trim() || null,
+            }),
+          },
+          token
+        );
+
+        setPayments((current) =>
+          current.map((payment) =>
+            payment.id === editingId
+              ? {
+                  ...payment,
+                  reference: form.reference.trim() || `PAY-${editingId}`,
+                  amount,
+                  dueDate: form.dueDate,
+                }
+              : payment
+          )
+        );
+
+        setNotice("Payment successfully updated in the database!");
+        setShowForm(false);
+        setEditingId(null);
+        setForm(emptyForm);
+      } catch (error) {
+        setNotice(
+          error instanceof Error
+            ? error.message
+            : "Unable to update payment. Please try again."
+        );
+      }
+
+      return;
+    }
+
+    if (!documentId) {
+      setNotice("Please select a document.");
+      return;
+    }
+
+    const selectedDocument = documents.find(
+      (document) => document.id === documentId
+    );
+
+    if (!selectedDocument) {
+      setNotice("Selected document was not found.");
+      return;
+    }
+
     try {
-      await apiRequest(
-        `/payments/${editingId}`,
+      const createdPayment = (await apiRequest(
+        "/payments",
         {
-          method: "PUT",
+          method: "POST",
           body: JSON.stringify({
-            amount: amount,
+            document_id: documentId,
+            amount,
             due_date: form.dueDate,
             description: form.reference.trim() || null,
           }),
         },
         token
-      );
+      )) as ApiPayment;
 
-      setPayments((current) =>
-        current.map((payment) =>
-          payment.id === editingId
-            ? {
-                ...payment,
-                reference: form.reference.trim() || `PAY-${editingId}`,
-                amount,
-                dueDate: form.dueDate,
-              }
-            : payment
-        )
-      );
+      const newPayment: Payment = {
+        id: String(createdPayment.id),
+        documentId,
+        title: selectedDocument.name,
+        reference:
+          createdPayment.description || `PAY-${createdPayment.id}`,
+        category: form.category,
+        amount: createdPayment.amount,
+        dueDate: createdPayment.due_date,
+        method: "Not selected",
+        status: "Pending",
+      };
 
-      setNotice("Payment successfully updated in the database!");
+      setPayments((current) => [newPayment, ...current]);
 
+      setNotice("Payment successfully saved to the database!");
       setShowForm(false);
       setEditingId(null);
       setForm(emptyForm);
-
     } catch (error) {
       setNotice(
         error instanceof Error
           ? error.message
-          : "Unable to update payment. Please try again."
+          : "Unable to save payment. Please try again."
       );
     }
-
-    return;
   }
 
-  // ADD NEW PAYMENT
-  if (!documentId) {
-    setNotice("Please select a document.");
-    return;
+  async function deletePayment(payment: Payment) {
+    const token = localStorage.getItem("access_token");
+
+    if (!token) {
+      setNotice("Please sign in before deleting a payment.");
+      return;
+    }
+
+    try {
+      await apiRequest(
+        `/payments/${payment.id}`,
+        { method: "DELETE" },
+        token
+      );
+
+      setPayments((current) =>
+        current.filter((item) => item.id !== payment.id)
+      );
+
+      setSelectedPayment(null);
+      setNotice("Payment successfully deleted from the database!");
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : "Unable to delete payment. Please try again."
+      );
+    }
   }
-
-  const selectedDocument = documents.find(
-    (document) => document.id === documentId
-  );
-
-  if (!selectedDocument) {
-    setNotice("Selected document was not found.");
-    return;
-  }
-
-  try {
-    const createdPayment = await apiRequest(
-      "/payments",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          document_id: documentId,
-          amount: amount,
-          due_date: form.dueDate,
-          status: "PENDING",
-          description: form.reference.trim() || null,
-        }),
-      },
-      token
-    );
-
-    const newPayment: Payment = {
-      id: String(createdPayment.id),
-      documentId: documentId,
-      title: selectedDocument.name,
-      reference:
-        createdPayment.description || `PAY-${createdPayment.id}`,
-      category: form.category,
-      amount: createdPayment.amount,
-      dueDate: createdPayment.due_date,
-      method: "Not selected",
-      status: "Pending",
-    };
-
-    setPayments((current) => [newPayment, ...current]);
-
-    setNotice("Payment successfully saved to the database!");
-
-    setShowForm(false);
-    setEditingId(null);
-    setForm(emptyForm);
-
-  } catch (error) {
-    setNotice(
-      error instanceof Error
-        ? error.message
-        : "Unable to save payment. Please try again."
-    );
-  }
-}
-
-
-
-  
-async function deletePayment(payment: Payment) {
-  const token = localStorage.getItem("access_token");
-
-  if (!token) {
-    setNotice("Please sign in before deleting a payment.");
-    return;
-  }
-
-  try {
-    await apiRequest(
-      `/payments/${payment.id}`,
-      {
-        method: "DELETE",
-      },
-      token
-    );
-
-    setPayments((current) =>
-      current.filter((item) => item.id !== payment.id)
-    );
-
-    setSelectedPayment(null);
-    setNotice("Payment successfully deleted from the database!");
-
-  } catch (error) {
-    setNotice(
-      error instanceof Error
-        ? error.message
-        : "Unable to delete payment. Please try again."
-    );
-  }
-}
-
 
   function openPaymentMethods(payment: Payment) {
     setSelectedPayment(payment);
     setSelectedMethod(null);
+    setSelectedRecipientId("");
     setShowPaymentMethods(true);
     setNotice("");
   }
@@ -532,20 +521,128 @@ async function deletePayment(payment: Payment) {
     setSelectedMethod(null);
   }
 
-  function continueWithSelectedMethod() {
+
+  async function loadTransactionTracking(transactionId: number) {
+  const token = localStorage.getItem("access_token");
+
+  if (!token) {
+    setNotice("Please sign in again to view transaction details.");
+    return;
+  }
+
+  try {
+    setIsLoadingTransaction(true);
+
+    const [transaction, verification] = await Promise.all([
+      apiRequest(
+        `/payment-transactions/${transactionId}`,
+        { method: "GET" },
+        token
+      ),
+      apiRequest(
+        `/payment-transactions/${transactionId}/verifications`,
+        { method: "GET" },
+        token
+      ),
+    ]);
+
+    setTransactionDetails(transaction as ApiTransaction);
+    setVerificationHistory(verification as ApiVerificationResult);
+  } catch (error) {
+    setNotice(
+      error instanceof Error
+        ? error.message
+        : "Unable to load transaction tracking."
+    );
+  } finally {
+    setIsLoadingTransaction(false);
+  }
+}
+
+  // UPDATED: Initiate UPI payment and open the returned UPI link.
+  async function continueWithSelectedMethod() {
     if (!selectedMethod || !selectedPayment) return;
 
-    setNotice(
-      `${selectedMethod} selected for ${selectedPayment.reference}. Backend integration is pending; no payment was initiated.`
-    );
+    const supportedUpiMethods: PaymentMethod[] = [
+      "PhonePe",
+      "Google Pay",
+      "Paytm",
+      "Other UPI",
+    ];
 
-    closePaymentMethods();
-    setSelectedPayment(null);
+    if (!supportedUpiMethods.includes(selectedMethod)) {
+      setNotice(`${selectedMethod} integration is not available yet.`);
+      return;
+    }
+
+    if (!selectedRecipientId) {
+      setNotice("Please select a payment recipient.");
+      return;
+    }
+
+    const token = localStorage.getItem("access_token");
+
+    if (!token) {
+      setNotice("Please sign in again.");
+      return;
+    }
+
+    try {
+      setIsInitiatingPayment(true);
+      setNotice("");
+
+      const result = (await apiRequest(
+        "/payments/direct-upi",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            payment_id: Number(selectedPayment.id),
+            recipient_id: Number(selectedRecipientId),
+            selected_upi_app: selectedMethod,
+          }),
+        },
+        token
+      )) as ApiUpiResult;
+
+      if (!result.upi_uri) {
+        throw new Error(
+          "Payment request created, but the UPI link was not returned."
+        );
+      }
+
+      const upiUri = result.upi_uri;
+      const transactionReference =
+        result.transaction_reference ?? "Not available";
+      const transactionStatus = result.status ?? "INITIATED";
+      if (result.transaction_id) {
+  setLastTransactionId(result.transaction_id);
+  setLastTransactionPaymentId(selectedPayment.id);
+  await loadTransactionTracking(result.transaction_id);
+}
+
+      closePaymentMethods();
+      setSelectedPayment(null);
+
+      setNotice(
+        `UPI payment request created. Reference: ${transactionReference}. Status: ${transactionStatus}. Complete the payment in your UPI app.`
+      );
+
+      // This opens the device's registered UPI handler.
+      // It does not guarantee that a particular UPI app opens.
+      window.location.assign(upiUri);
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : "Unable to initiate UPI payment. Please try again."
+      );
+    } finally {
+      setIsInitiatingPayment(false);
+    }
   }
 
   return (
     <div className="space-y-7 pb-10">
-
       {/* HEADER */}
       <section className="relative overflow-hidden rounded-3xl bg-[#142B4A] p-7 text-white md:p-9">
         <div className="pointer-events-none absolute -right-12 -top-16 h-60 w-60 rounded-full bg-[#2563EB]/30 blur-3xl" />
@@ -574,20 +671,18 @@ async function deletePayment(payment: Payment) {
         </div>
       </section>
 
-      
-{/* PAYMENT INTEGRATION NOTICE */}
-<div className="flex items-start gap-3 rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] p-4 dark:border-[#263D60] dark:bg-[#142B4A]">
-  <ShieldCheck size={20} className="mt-0.5 shrink-0 text-[#2563EB]" />
+      {/* PAYMENT INTEGRATION NOTICE */}
+      <div className="flex items-start gap-3 rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] p-4 dark:border-[#263D60] dark:bg-[#142B4A]">
+        <ShieldCheck size={20} className="mt-0.5 shrink-0 text-[#2563EB]" />
 
-  <p className="text-sm leading-6 text-[#142B4A] dark:text-[#DBEAFE]">
-    <strong>Database connected:</strong> Payment records are
-    securely loaded, added, edited and deleted through the
-    Duego backend. UPI navigation, QR generation, gateway
-    checkout and automatic transaction verification are
-    upcoming features.
-  </p>
-</div>
-
+        <p className="text-sm leading-6 text-[#142B4A] dark:text-[#DBEAFE]">
+          <strong>Database connected:</strong> Payment records are
+          securely loaded, added, edited and deleted through the
+          Duego backend. Direct UPI payment requests can now be
+          initiated. QR generation, gateway checkout and automatic
+          transaction verification are still upcoming features.
+        </p>
+      </div>
 
       {/* NOTIFICATION */}
       {notice && (
@@ -911,7 +1006,7 @@ async function deletePayment(payment: Payment) {
         </h2>
 
         <p className="mt-1 text-xs text-[#58708F] dark:text-[#A9BEDA]">
-          Payment options planned for Duego navigation.
+          Available and planned payment options for Duego.
         </p>
 
         <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -948,7 +1043,6 @@ async function deletePayment(payment: Payment) {
           className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-[#142B4A]/75 p-4"
           onClick={() => setShowForm(false)}
         >
-          
           <form
             onSubmit={savePayment}
             className="my-auto w-full max-w-lg rounded-2xl border border-[#D7E6F8] bg-white p-6 shadow-2xl dark:border-[#263D60] dark:bg-[#142B4A]"
@@ -977,29 +1071,29 @@ async function deletePayment(payment: Payment) {
 
             <div className="mt-6 space-y-4">
               <div>
-  <label className="mb-2 block text-sm font-semibold text-[#142B4A] dark:text-white">
-    Select Document
-  </label>
+                <label className="mb-2 block text-sm font-semibold text-[#142B4A] dark:text-white">
+                  Select Document
+                </label>
 
-  <select
-    required
-    disabled={!!editingId}
-    value={form.documentId}
-    onChange={(event) =>
-      setForm({ ...form, documentId: event.target.value })
-    }
-    className="h-12 w-full rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] px-4 text-sm text-[#142B4A] outline-none dark:border-[#263D60] dark:bg-[#203D65] dark:text-white"
-  >
-    <option value="">Choose a document</option>
+                <select
+                  required
+                  disabled={!!editingId}
+                  value={form.documentId}
+                  onChange={(event) =>
+                    setForm({ ...form, documentId: event.target.value })
+                  }
+                  className="h-12 w-full rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] px-4 text-sm text-[#142B4A] outline-none dark:border-[#263D60] dark:bg-[#203D65] dark:text-white"
+                >
+                  <option value="">Choose a document</option>
 
-    {documents.map((document) => (
-      <option key={document.id} value={document.id}>
-        {document.name}
-      </option>
-    ))}
-  </select>
-</div>
-              
+                  {documents.map((document) => (
+                    <option key={document.id} value={document.id}>
+                      {document.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="mb-2 block text-sm font-semibold text-[#142B4A] dark:text-white">
                   Payment title
@@ -1206,6 +1300,61 @@ async function deletePayment(payment: Payment) {
               ))}
             </div>
 
+
+
+            {lastTransactionId &&
+  lastTransactionPaymentId === selectedPayment.id && (
+  <div className="mt-5 rounded-xl border border-[#D7E6F8] p-4 dark:border-[#263D60]">
+    <div className="flex items-center justify-between">
+      <h3 className="font-semibold text-[#142B4A] dark:text-white">
+        Payment Tracking
+      </h3>
+
+      <button
+        type="button"
+        onClick={() => loadTransactionTracking(lastTransactionId)}
+        className="text-sm font-semibold text-[#2563EB]"
+      >
+        Refresh
+      </button>
+    </div>
+
+    {isLoadingTransaction ? (
+      <p className="mt-3 text-sm text-[#58708F]">
+        Loading transaction details...
+      </p>
+    ) : transactionDetails ? (
+      <div className="mt-3 space-y-2 text-sm">
+        <p>Transaction ID: {transactionDetails.transaction_id}</p>
+        <p>Reference: {transactionDetails.transaction_reference}</p>
+        <p>
+          Backend status: <strong>{transactionDetails.status}</strong>
+        </p>
+        <p>
+          Verification records:{" "}
+          {verificationHistory?.total_verifications ?? 0}
+        </p>
+
+        {verificationHistory?.verifications.map((item) => (
+          <div
+            key={item.verification_id}
+            className="rounded-lg bg-[#EFF6FF] p-3 dark:bg-[#203D65]"
+          >
+            <p>Method: {item.verification_method}</p>
+            <p>Status: {item.status}</p>
+            {item.remarks && <p>Remarks: {item.remarks}</p>}
+          </div>
+        ))}
+      </div>
+    ) : (
+      <p className="mt-3 text-sm text-[#58708F]">
+        No transaction details loaded yet.
+      </p>
+    )}
+  </div>
+)}
+
+
             <div className="mt-6 flex flex-col gap-3">
               {selectedPayment.status !== "Paid" && (
                 <button
@@ -1302,6 +1451,41 @@ async function deletePayment(payment: Payment) {
               <p className="mt-1 text-sm text-[#58708F] dark:text-[#A9BEDA]">
                 {selectedPayment.title} · {selectedPayment.reference}
               </p>
+            </div>
+
+            <div className="mt-5">
+              <label className="mb-2 block text-sm font-bold text-[#142B4A] dark:text-white">
+                Select Payment Recipient
+              </label>
+
+              <select
+                value={selectedRecipientId}
+                onChange={(event) =>
+                  setSelectedRecipientId(
+                    event.target.value ? Number(event.target.value) : ""
+                  )
+                }
+                className="w-full rounded-xl border border-[#D7E6F8] bg-white p-3 text-sm text-[#142B4A] dark:border-[#345477] dark:bg-[#203D65] dark:text-white"
+              >
+                <option value="">Choose a recipient</option>
+
+                {recipients
+                  .filter(
+                    (recipient) =>
+                      recipient.is_active && recipient.upi_id
+                  )
+                  .map((recipient) => (
+                    <option key={recipient.id} value={recipient.id}>
+                      {recipient.name} ({recipient.recipient_type})
+                    </option>
+                  ))}
+              </select>
+
+              {recipients.length === 0 && (
+                <p className="mt-2 text-xs text-red-500">
+                  No saved recipients found. Please add a payment recipient first.
+                </p>
+              )}
             </div>
 
             <div className="mt-6">
@@ -1408,9 +1592,10 @@ async function deletePayment(payment: Payment) {
                     </p>
 
                     <p className="mt-1 text-xs leading-5 text-[#58708F] dark:text-[#A9BEDA]">
-                      This is a selection preview only. The backend
-                      payment API must initiate and verify the actual
-                      transaction. No payment has been initiated.
+                      {selectedMethod === "UPI QR Code" ||
+                      selectedMethod === "Gateway Checkout"
+                        ? "This payment option is not integrated yet."
+                        : "Continue to create a UPI payment request. You will need to complete the payment in your UPI application."}
                     </p>
                   </div>
                 </div>
@@ -1430,18 +1615,19 @@ async function deletePayment(payment: Payment) {
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               <button
                 type="button"
-                disabled={!selectedMethod}
+                disabled={!selectedMethod || isInitiatingPayment}
                 onClick={continueWithSelectedMethod}
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#142B4A] px-4 py-3 text-sm font-bold !text-white hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Continue
-                <ChevronRight size={17} />
+                {isInitiatingPayment ? "Initiating..." : "Continue"}
+                {!isInitiatingPayment && <ChevronRight size={17} />}
               </button>
 
               <button
                 type="button"
                 onClick={closePaymentMethods}
-                className="rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] px-4 py-3 text-sm font-semibold text-[#142B4A] hover:bg-[#DBEAFE] dark:border-[#263D60] dark:bg-[#203D65] dark:text-white"
+                disabled={isInitiatingPayment}
+                className="rounded-xl border border-[#D7E6F8] bg-[#EFF6FF] px-4 py-3 text-sm font-semibold text-[#142B4A] hover:bg-[#DBEAFE] disabled:opacity-40 dark:border-[#263D60] dark:bg-[#203D65] dark:text-white"
               >
                 Cancel
               </button>
